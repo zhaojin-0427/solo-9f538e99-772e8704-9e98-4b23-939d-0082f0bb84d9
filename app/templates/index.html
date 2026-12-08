@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}学生首页 · 分式方程批阅{% endblock %}
+{% block content %}
+<h1>选择题目开始作答</h1>
+{% if not problems %}
+<p class="muted">还没有题目，请先到「教师出题」页面出题。</p>
+{% endif %}
+<div class="cards">
+  {% for p in problems %}
+  <div class="card">
+    <div class="card-title">{{ p.title }}</div>
+    <div class="muted">题目 #{{ p.id }} · {{ p.created_at }}</div>
+    <form class="start-form" data-problem="{{ p.id }}">
+      <input type="text" name="student" placeholder="你的姓名" required>
+      <button type="submit">开始作答</button>
+    </form>
+  </div>
+  {% endfor %}
+</div>
+
+<h2>我的草稿与已交卷</h2>
+{% if not attempts %}
+<p class="muted">暂无作答记录。</p>
+{% else %}
+<table class="tbl">
+  <thead><tr><th>#</th><th>题目</th><th>姓名</th><th>状态</th><th>最终解集</th><th>开始时间</th><th></th></tr></thead>
+  <tbody>
+    {% for a in attempts %}
+    <tr>
+      <td>{{ a.id }}</td>
+      <td>{{ a.problem_title }}</td>
+      <td>{{ a.student }}</td>
+      <td>{% if a.submitted %}<span class="tag ok">已交卷</span>{% else %}<span class="tag draft">草稿</span>{% endif %}</td>
+      <td>{{ a.final_text or "—" }}</td>
+      <td>{{ a.created_at }}</td>
+      <td><a href="/attempt/{{ a.id }}">{% if a.submitted %}查看{% else %}继续作答{% endif %}</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<script>
+document.querySelectorAll(".start-form").forEach(function (f) {
+  f.addEventListener("submit", async function (e) {
+    e.preventDefault();
+    const res = await fetch("/api/attempts", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        problem_id: Number(f.dataset.problem),
+        student: f.student.value.trim()
+      })
+    });
+    const data = await res.json();
+    if (data.error) { alert(data.error); return; }
+    location.href = "/attempt/" + data.id;
+  });
+});
+</script>
+{% endblock %}

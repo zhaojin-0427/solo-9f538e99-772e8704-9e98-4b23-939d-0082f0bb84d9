@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}作答 · 分式方程批阅{% endblock %}
+{% block content %}
+<div id="app"
+     data-aid="{{ aid }}"
+     data-readonly="{{ '1' if readonly else '0' }}">
+  <p class="muted">加载中……</p>
+</div>
+<script src="{{ url_for('static', filename='work.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}教师出题 · 分式方程批阅{% endblock %}
+{% block content %}
+<h1>教师出题</h1>
+<div class="card">
+  <form id="create-form">
+    <div class="row">
+      <label>题目标题 <input type="text" name="title" placeholder="如：第 3 章测验 · 第 2 题"></label>
+    </div>
+    <div class="row">
+      <label>分子 P(x) <input type="text" name="p" placeholder="如 (x-1)(x-2)" required></label>
+      <label>分母 Q(x) <input type="text" name="q" placeholder="如 (x-2)(x+3)" required></label>
+    </div>
+    <p class="muted">
+      P、Q 各为整常数或至多 4 个整系数一次因式的乘积，例如
+      <code>2*(x-1)*(2x+3)</code>、<code>(x-1)(x+1)</code>、<code>3</code>；
+      Q 不能恒为零。方程为 P(x)/Q(x) = 0，在实数范围内求解。
+    </p>
+    <button type="submit">创建题目</button>
+    <span id="create-msg" class="msg"></span>
+  </form>
+</div>
+
+<h2>题目列表</h2>
+{% if not problems %}<p class="muted">暂无题目。</p>{% endif %}
+<table class="tbl">
+  <thead><tr><th>#</th><th>标题</th><th>创建时间</th></tr></thead>
+  <tbody>
+    {% for p in problems %}
+    <tr><td>{{ p.id }}</td><td>{{ p.title }}</td><td>{{ p.created_at }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<h2>学生作答</h2>
+{% if not attempts %}<p class="muted">暂无作答。</p>{% else %}
+<table class="tbl">
+  <thead><tr><th>#</th><th>题目</th><th>学生</th><th>状态</th><th>最终解集</th><th>开始</th><th>交卷</th><th></th></tr></thead>
+  <tbody>
+    {% for a in attempts %}
+    <tr>
+      <td>{{ a.id }}</td>
+      <td>{{ a.problem_title }}</td>
+      <td>{{ a.student }}</td>
+      <td>{% if a.submitted %}<span class="tag ok">已交卷</span>{% else %}<span class="tag draft">草稿</span>{% endif %}</td>
+      <td>{{ a.final_text or "—" }}</td>
+      <td>{{ a.created_at }}</td>
+      <td>{{ a.submitted_at or "—" }}</td>
+      <td><a href="/attempt/{{ a.id }}?readonly=1">查看演算</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<script>
+document.getElementById("create-form").addEventListener("submit", async function (e) {
+  e.preventDefault();
+  const f = e.target;
+  const res = await fetch("/api/problems", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({title: f.title.value, p: f.p.value, q: f.q.value})
+  });
+  const data = await res.json();
+  const msg = document.getElementById("create-msg");
+  if (data.error) { msg.textContent = "✗ " + data.error; msg.className = "msg bad"; return; }
+  location.reload();
+});
+</script>
+{% endblock %}
