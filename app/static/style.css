@@ -63,6 +63,21 @@ button:disabled { background: #aab; cursor: not-allowed; }
 .node.valid { border-left-color: #2e9e4f; }
 .node.invalid { border-left-color: #c73e3e; }
 .node.stale { border-left-color: #e0a020; }
+.node.void {
+  border-left-color: #8a8f99;
+  background: #f7f8fa;
+}
+.node.void .void-tip {
+  font-size: 15px; font-weight: 600; color: #5a5f69; margin: 4px 0;
+}
+.void-details { margin-top: 6px; font-size: 13px; }
+.void-details summary {
+  cursor: pointer; color: #2c4a7c; user-select: none;
+}
+.void-details .void-body {
+  margin-top: 8px; padding: 8px 10px; background: #fff;
+  border: 1px solid #e2e5ea; border-radius: 8px;
+}
 .node .kids { margin-left: 26px; padding-left: 14px; border-left: 2px dashed #d5dae3; }
 .eqline { font-size: 18px; margin: 4px 0; }
 .frac { display: inline-flex; flex-direction: column; text-align: center; vertical-align: middle; }

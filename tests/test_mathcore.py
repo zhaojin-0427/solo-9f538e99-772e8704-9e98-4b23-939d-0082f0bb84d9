@@ -209,6 +209,29 @@ def test_leaf_empty_branch():
     assert ok, msg
 
 
+def test_void_branch_solutions_always_empty():
+    """空域（定义域为空）下，无论方程如何，解集恒为空；非空域但无解则仍是普通支。"""
+    p, q = problem()
+    # 空域：与沿途条件矛盾
+    d_void = mc.comparison_domain(q, [("eq", F(2))])
+    assert d_void.is_empty()
+    assert mc.equation_solutions(p, q, d_void).is_empty()
+    # 恒等式方程落在空域，解集依然为空
+    assert mc.equation_solutions(mc.parse_poly("0"), q, d_void).is_empty()
+    # 非空域、方程无解：定义域本身非空，不能按空域略过
+    d_nonempty = mc.comparison_domain(mc.parse_poly("1"), [("eq", F(2))])
+    assert not d_nonempty.is_empty()
+    no_sol = mc.equation_solutions(mc.parse_poly("(x-1)"), mc.parse_poly("1"), d_nonempty)
+    assert no_sol.is_empty()  # 有定义域、无解方程 -> 学生仍需答空集
+    # 嵌套条件：先 neq 再 eq 同一点 -> 空域
+    d_nested = mc.comparison_domain(q, [("neq", F(1)), ("eq", F(1))])
+    assert d_nested.is_empty()
+    # 两个不同 eq -> 空域
+    assert mc.comparison_domain(q, [("eq", F(1)), ("eq", F(2))]).is_empty()
+    # 正常条件非空域
+    assert not mc.comparison_domain(q, [("neq", F(1))]).is_empty()
+
+
 # ------------------------------------------------------------ 直接运行
 
 if __name__ == "__main__":

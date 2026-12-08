@@ -76,6 +76,21 @@ def create_app(db_path=None):
         conds.reverse()
         return conds
 
+    # ------------------------------------------------- 空域支路
+    # 「空域」= 该节点所在分支的比较定义域为空（原题定义域与沿途条件已排除整支）。
+    # 空域由当前条件实时算出，不另存状态：改上游分界值后随条件自动恢复/失效。
+    # 空域支的演算与答案数据仍完整保留在 SQLite，只是收起、免答、不参与进度与汇总。
+
+    def node_domain(q_orig, nodes, nid):
+        return mc.comparison_domain(q_orig, path_conds(nodes, nid))
+
+    def is_void(q_orig, nodes, nid):
+        return node_domain(q_orig, nodes, nid).is_empty()
+
+    def require_not_void(nodes, q_orig, nid):
+        if is_void(q_orig, nodes, nid):
+            raise ValueError("本支定义域为空（空域支路），无需作答；点开「查看本支原演算」可查看历史内容")
+
     def load_attempt(aid):
         attempt = db.get_attempt(aid)
         if not attempt:
@@ -129,8 +144,14 @@ def create_app(db_path=None):
                 n["leaf_status"] = "stale"
 
     def revalidate_node(nodes, ch, q_orig, nid):
-        """就地重判一个节点（失效的改写判定和/或末支答案）。"""
+        """就地重判一个节点（失效的改写判定和/或末支答案）。
+
+        空域支路整体免答，不参与重判；待上游条件变化、定义域恢复非空后，
+        其保留的旧判定以 stale 状态重新出现，即可就地重判。
+        """
         n = nodes[nid]
+        if is_void(q_orig, nodes, nid):
+            raise ValueError("本支定义域为空（空域支路），按规则略过，无需重判")
         done = []
         if kind_of(n) == "rewrite" and n["step_status"] == "stale":
             parent = nodes[n["parent_id"]]
@@ -162,12 +183,27 @@ def create_app(db_path=None):
 
     # ------------------------------------------------- 树视图
 
-    def node_view(nodes, ch, q_orig, nid):
+    def node_view(nodes, ch, q_orig, nid, force_full=False):
+        """生成节点视图。
+
+        空域节点（比较定义域为空）默认在首个节点处收起整支：只返回分支条件与
+        空域提示，children 置空；其完整子树仍在库中，通过 force_full=True
+        （子树懒加载接口）或根节点本身非空时照常返回。
+        """
         n = nodes[nid]
         p, q = polys_of(n)
         conds = path_conds(nodes, nid)
         domain = mc.comparison_domain(q_orig, conds)
         kids = ch.get(nid, [])
+        domain_empty = domain.is_empty()
+        hidden = 0
+        if domain_empty and not force_full:
+            kid_views, kids_visible = [], False
+        else:
+            kids_visible = True
+            kid_views = [node_view(nodes, ch, q_orig, k) for k in kids]
+        if domain_empty and kids:
+            hidden = len(subtree_ids(ch, nid)) - 1
         cond_text = None
         if n["cond_type"]:
             sign = "=" if n["cond_type"] == "eq" else "≠"
@@ -187,20 +223,32 @@ def create_app(db_path=None):
             "step_status": n["step_status"],
             "step_message": n["step_message"],
             "is_leaf": not kids,
+            "domain_empty": domain_empty,
+            "hidden_descendants": hidden,
+            "kids_visible": kids_visible,
             "leaf_answer": loads(n["leaf_answer_json"]) if n["leaf_answer_json"] else None,
             "leaf_status": n["leaf_status"],
             "leaf_message": n["leaf_message"],
             "conds_text": [("x = " if t == "eq" else "x ≠ ") + mc.fmt_frac(v)
                            for t, v in conds],
             "domain_text": mc.describe_domain(domain),
-            "children": [node_view(nodes, ch, q_orig, k) for k in kids],
+            "children": kid_views,
         }
 
-    def progress(nodes, ch):
-        steps = [n for n in nodes.values() if kind_of(n) != "root"]
-        leaves = [n for n in nodes.values() if not ch.get(n["id"])]
+    def progress(nodes, ch, q_orig):
+        """进度统计。空域支路（含其下所有节点）整体略过，既不算待办也不阻塞交卷。"""
+        void_ids = set()
+        for n in nodes.values():
+            if is_void(q_orig, nodes, n["id"]):
+                void_ids.update(subtree_ids(ch, n["id"]))
+        steps = [n for n in nodes.values()
+                 if kind_of(n) != "root" and n["id"] not in void_ids]
+        leaves = [n for n in nodes.values()
+                  if not ch.get(n["id"]) and n["id"] not in void_ids]
         steps_bad = [n for n in steps if n["step_status"] != "valid"]
         leaves_bad = [n for n in leaves if n["leaf_status"] != "correct"]
+        void_leaves = [n for n in nodes.values()
+                       if not ch.get(n["id"]) and n["id"] in void_ids]
         return {
             "steps_total": len(steps),
             "steps_valid": len(steps) - len(steps_bad),
@@ -208,6 +256,7 @@ def create_app(db_path=None):
             "leaves_total": len(leaves),
             "leaves_correct": len(leaves) - len(leaves_bad),
             "leaves_bad": len(leaves_bad),
+            "void_branches": len(void_leaves),
             "can_submit": not steps_bad and not leaves_bad,
         }
 
@@ -226,7 +275,7 @@ def create_app(db_path=None):
                 "domain_text": mc.describe_domain(mc.comparison_domain(q_orig, [])),
             },
             "root": node_view(nodes, ch, q_orig, root_id),
-            "progress": progress(nodes, ch),
+            "progress": progress(nodes, ch, q_orig),
         }
 
     # ------------------------------------------------------------ 页面
@@ -284,6 +333,17 @@ def create_app(db_path=None):
     def api_tree(aid):
         return jsonify(tree_payload(aid))
 
+    @app.get("/api/attempts/<int:aid>/node/<int:nid>/subtree")
+    @api
+    def api_subtree(aid, nid):
+        """空域支路懒加载：点开后才返回该节点完整演算与答案（只读亦可访问）。"""
+        attempt, problem, nodes = load_attempt(aid)
+        if nid not in nodes:
+            abort(404)
+        ch = children_map(nodes)
+        q_orig = mc.poly_from_json(loads(problem["q_json"]))
+        return jsonify({"node": node_view(nodes, ch, q_orig, nid, force_full=True)})
+
     # ------------------------------------------------------------ API：演算操作
 
     @app.post("/api/nodes/<int:nid>/rewrite")
@@ -297,11 +357,12 @@ def create_app(db_path=None):
         ch = children_map(nodes)
         if ch.get(nid):
             raise ValueError("该步骤已有后续，请先删除后续或在其分支上继续")
+        q_orig = mc.poly_from_json(loads(problem["q_json"]))
+        require_not_void(nodes, q_orig, nid)
         p = mc.parse_poly(data.get("p", ""))
         q = mc.parse_poly(data.get("q", ""))
         if mc.is_zero(q):
             raise mc.ParseError("分母 Q 不能恒为零")
-        q_orig = mc.poly_from_json(loads(problem["q_json"]))
         conds = path_conds(nodes, nid)
         ok, msg = mc.check_step(q_orig, conds, *polys_of(node), p, q)
         db.add_node(aid, nid, dumps_poly(mc.poly_to_json(p)),
@@ -322,12 +383,13 @@ def create_app(db_path=None):
             raise ValueError("该步骤已有后续，请先删除后续")
         a = mc.parse_rational(data.get("value", ""))
         q_orig = mc.poly_from_json(loads(problem["q_json"]))
+        require_not_void(nodes, q_orig, nid)
         conds = path_conds(nodes, nid)
         d_eq = mc.comparison_domain(q_orig, conds + [("eq", a)])
         a_txt = mc.fmt_frac(a)
         msg_eq = f"分类讨论：x = {a_txt}"
         if d_eq.is_empty():
-            msg_eq += "；注意：该值不在原题定义域内或与本支已有条件矛盾，本支定义域为空"
+            msg_eq += "；注意：该值不在原题定义域内或与本支已有条件矛盾，本支定义域为空（空域支路，按规则略过免答）"
         msg_neq = f"分类讨论：x ≠ {a_txt}"
         db.add_node(aid, nid, node["p_json"], node["q_json"],
                     cond_type="eq", cond_value=str(a),
@@ -348,11 +410,12 @@ def create_app(db_path=None):
         node = get_node(nodes, nid)
         if kind_of(node) != "rewrite":
             raise ValueError("只能修改改写步骤的等式（分类分支的等式随其父步骤）")
+        q_orig = mc.poly_from_json(loads(problem["q_json"]))
+        require_not_void(nodes, q_orig, nid)
         p = mc.parse_poly(data.get("p", ""))
         q = mc.parse_poly(data.get("q", ""))
         if mc.is_zero(q):
             raise mc.ParseError("分母 Q 不能恒为零")
-        q_orig = mc.poly_from_json(loads(problem["q_json"]))
         parent = nodes[node["parent_id"]]
         conds = path_conds(nodes, nid)
         ok, msg = mc.check_step(q_orig, conds, *polys_of(parent), p, q)
@@ -375,7 +438,11 @@ def create_app(db_path=None):
     @app.post("/api/nodes/<int:nid>/edit_split")
     @api
     def api_edit_split(nid):
-        """修改分类讨论的分界值：两个分支子树内的旧判定全部失效。"""
+        """修改分类讨论的分界值：两个分支子树内的旧判定全部失效。
+
+        同时按新条件重写两个分支节点的提示信息：重新变为空域的支自动收起免答，
+        重新有定义域的支保留原演算/答案但标记 stale，待重判通过后才能交卷。
+        """
         data = request.get_json(force=True)
         aid = int(data["attempt_id"])
         attempt, problem, nodes = load_attempt(aid)
@@ -385,11 +452,22 @@ def create_app(db_path=None):
         kids = ch.get(nid, [])
         if len(kids) != 2 or not all(nodes[k]["cond_type"] for k in kids):
             raise ValueError("该步骤没有分类讨论分支")
+        q_orig = mc.poly_from_json(loads(problem["q_json"]))
+        require_not_void(nodes, q_orig, nid)
         a = mc.parse_rational(data.get("value", ""))
+        a_txt = mc.fmt_frac(a)
         for k in kids:
             db.update_node(k, cond_value=str(a))
             nodes[k]["cond_value"] = str(a)
             stale_whole_subtree(nodes, ch, k)
+            # 按新条件刷新分支提示（空域提示随定义域实时变化）
+            d = mc.comparison_domain(q_orig, path_conds(nodes, k))
+            sign = "=" if nodes[k]["cond_type"] == "eq" else "≠"
+            msg = f"分类讨论：x {sign} {a_txt}"
+            if d.is_empty():
+                msg += "；注意：该值不在原题定义域内或与本支已有条件矛盾，本支定义域为空（空域支路，按规则略过免答）"
+            db.update_node(k, step_message=msg)
+            nodes[k]["step_message"] = msg
         return jsonify({"ok": True})
 
     @app.post("/api/nodes/<int:nid>/delete")
@@ -441,19 +519,23 @@ def create_app(db_path=None):
         require_editable(attempt)
         ch = children_map(nodes)
         q_orig = mc.poly_from_json(loads(problem["q_json"]))
-        done, failed = 0, 0
+        done, failed, void_skipped = 0, 0, 0
         for nid in sorted(nodes):
             n = nodes[nid]
             need_step = kind_of(n) == "rewrite" and n["step_status"] == "stale"
             need_leaf = not ch.get(nid) and n["leaf_status"] == "stale"
             if not (need_step or need_leaf):
                 continue
+            if is_void(q_orig, nodes, nid):
+                void_skipped += 1  # 空域支路按规则继续略过
+                continue
             try:
                 revalidate_node(nodes, ch, q_orig, nid)
                 done += 1
             except ValueError:
                 failed += 1
-        return jsonify({"ok": True, "revalidated": done, "skipped": failed})
+        return jsonify({"ok": True, "revalidated": done,
+                        "skipped": failed, "void_skipped": void_skipped})
 
     @app.post("/api/nodes/<int:nid>/answer")
     @api
@@ -466,6 +548,8 @@ def create_app(db_path=None):
         ch = children_map(nodes)
         if ch.get(nid):
             raise ValueError("该步骤不是末支")
+        q_orig = mc.poly_from_json(loads(problem["q_json"]))
+        require_not_void(nodes, q_orig, nid)
         if node["step_status"] != "valid":
             raise ValueError("请先使本步变形判定通过，再填写末支解集")
         ans_type = data.get("type")
@@ -473,7 +557,6 @@ def create_app(db_path=None):
             raise ValueError("未知的答案类型")
         values = mc.parse_value_list(data.get("values", "")) \
             if ans_type in ("finite", "cofinite") else []
-        q_orig = mc.poly_from_json(loads(problem["q_json"]))
         conds = path_conds(nodes, nid)
         ok, msg = mc.check_leaf_answer(q_orig, conds, *polys_of(node),
                                        ans_type, values)
@@ -491,19 +574,26 @@ def create_app(db_path=None):
         attempt, problem, nodes = load_attempt(aid)
         require_editable(attempt)
         ch = children_map(nodes)
-        prog = progress(nodes, ch)
+        q_orig = mc.poly_from_json(loads(problem["q_json"]))
+        prog = progress(nodes, ch, q_orig)
         if not prog["can_submit"]:
             raise ValueError(
                 f"还不能交卷：{prog['steps_bad']} 个变形步骤未通过或失效，"
-                f"{prog['leaves_bad']} 个末支答案未通过")
-        q_orig = mc.poly_from_json(loads(problem["q_json"]))
+                f"{prog['leaves_bad']} 个末支答案未通过"
+                + (f"（另有 {prog['void_branches']} 个空域支路按规则略过）"
+                   if prog["void_branches"] else ""))
         p_orig = mc.poly_from_json(loads(problem["p_json"]))
         total = mc.SSet.finite()
+        void_skipped = 0
         for n in nodes.values():
             if ch.get(n["id"]):
                 continue
             conds = path_conds(nodes, n["id"])
             domain = mc.comparison_domain(q_orig, conds)
+            if domain.is_empty():
+                # 空域支路：免答，且其方程解集本就为空，不参与并集汇总
+                void_skipped += 1
+                continue
             total = total.union(mc.equation_solutions(*polys_of(n), domain))
         d0 = mc.comparison_domain(q_orig, [])
         direct = mc.equation_solutions(p_orig, q_orig, d0)
@@ -511,7 +601,8 @@ def create_app(db_path=None):
         consistent = total.equal(direct)
         db.mark_submitted(aid, final_text)
         return jsonify({"ok": True, "final_text": final_text,
-                        "consistent": consistent})
+                        "consistent": consistent,
+                        "void_branches_skipped": void_skipped})
 
     return app
 
